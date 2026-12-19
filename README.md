@@ -1,118 +1,216 @@
 # Sequential Sentence Classification with Gemini API
 
-An experimental NLP project investigating whether a prompted large language model can identify the rhetorical function of individual sentences in medical research abstracts. The project compares classification with and without access to the surrounding abstract, using the Gemini API rather than task-specific fine-tuning.
+An NLP research project investigating whether contextual information from medical
+abstracts improves prompted classification of sentence-level rhetorical functions.
+It compares independent sentence classification with abstract-level sequential
+classification using the Gemini API, without fine-tuning a model.
 
 ## Task
 
-Given a sentence from a medical abstract, assign exactly one of five discourse labels:
+Each sentence receives exactly one discourse label:
 
-| Label | Function | Illustrative example |
+| Label | Function |
+| --- | --- |
+| BACKGROUND | Research context or motivation |
+| OBJECTIVE | Research aim or hypothesis |
+| METHODS | Experimental design or procedure |
+| RESULTS | Findings or observations |
+| CONCLUSIONS | Interpretation or implications |
+
+The task follows the five-class scheme of the [PubMed RCT dataset](https://aclanthology.org/I17-2052/).
+The original notebooks reference PubMed 20k-style files; the dataset is not
+included in this repository.
+
+## Experimental conditions
+
+| Mode | Input per request | Output |
 | --- | --- | --- |
-| `BACKGROUND` | Research context or motivation | Previous studies have reported inconsistent findings. |
-| `OBJECTIVE` | Research aim or hypothesis | This study aimed to evaluate the intervention. |
-| `METHODS` | Experimental design or procedure | Participants were randomly assigned to two groups. |
-| `RESULTS` | Findings or observations | The intervention group showed greater improvement. |
-| `CONCLUSIONS` | Interpretation or implications | Further research is needed to confirm these findings. |
+| `sentence` | One isolated sentence, with local ID 1 | One label |
+| `abstract` | All original sentences in an abstract, numbered in order | One label per sentence |
 
-These are synthetic examples of the label definitions, not model predictions or clinical conclusions.
+Both conditions use the same label definitions, the same source sentence IDs and
+a JSON response schema. The isolated condition does not expose the sentence's
+original position or surrounding text. The model receives no target gold labels.
 
-The task follows the five-class scheme of the [PubMed RCT dataset](https://aclanthology.org/I17-2052/). The data preparation notebooks reference PubMed 20k-style files, although the exact dataset version and complete splits are not distributed in this repository.
+The default is zero-shot prompting. Optionally provide a separate labelled
+demonstration CSV via `--examples` (e.g. ten training abstracts, in the spirit of
+the original few-shot notebook); the same demonstration sentences are presented
+individually or in grouped abstracts for the respective conditions. The code
+rejects exact abstract-ID and text overlap with the target sample.
 
-## Experimental approaches
+## Installation
 
-| Approach | Input per request | Expected output |
-| --- | --- | --- |
-| Independent sentence classification | One sentence without its surrounding abstract | A single label |
-| Abstract-level sequential classification | All sentences of an abstract, ideally numbered in their original order | One numbered label per sentence |
+Python 3.10+ and access to a Gemini API model that supports structured JSON
+output are required. The implementation uses the official `google-genai` SDK,
+not the retired `google.generativeai` interface.
 
-The comparison is intended to investigate whether discourse context and sentence order help the model distinguish rhetorical functions that may be ambiguous when considered in isolation.
+```bash
+git clone https://github.com/phantatbach/Sequence-Classification-Gemini-API.git
+cd Sequence-Classification-Gemini-API
+python -m venv .venv
+source .venv/bin/activate  # Windows: .venv\Scripts\activate
+python -m pip install -r requirements.txt
+```
 
-The scripts use task-specific prompts with illustrative placeholders; the exploratory notebook `SSC.ipynb` also contains a prompt with ten labelled abstract demonstrations. The original model identifier is `gemini-pro`. The two Python scripts configure a default temperature of 0.0 and maximum output length of 2,048 tokens. These are historical settings, not a guarantee of deterministic responses.
+### API key security
+
+Create or manage your key in [Google AI Studio](https://aistudio.google.com/apikey).
+Provide it **only through the `GEMINI_API_KEY` environment variable**. Do not
+put it in Python files, notebooks, README, CSVs, command arguments or Git.
+
+For example, in a Bash terminal, use a hidden prompt (the value itself is not
+typed into shell history or displayed):
+
+```bash
+read -rsp 'Gemini API key: ' GEMINI_API_KEY
+export GEMINI_API_KEY
+echo
+```
+
+Set `GEMINI_MODEL` to an available model ID from the
+[Gemini model list](https://ai.google.dev/gemini-api/docs/models), or pass that
+model ID with `--model`. No historical or potentially unavailable model is
+hard-coded. Use the same model for both input conditions.
+
+The API key is not accepted as a CLI argument, printed, included in prompts,
+or saved in result files. The SDK uses it for request authentication.
+HTTP debug logging is disabled by the application; raw SDK exceptions and
+raw responses are not persisted. `.gitignore` excludes local environment
+files, typical credential files, data and results. The blank `.env.example`
+is a template only; the application does not automatically load it.
+If a key has ever been committed, revoke/rotate it immediately — adding
+a Git ignore rule cannot remove previously committed secrets.
+
+Do not submit private patient information or data that you lack permission to
+send to an external API. Real classification requests may incur costs;
+use a small `--limit-abstracts` for a first run and review quota/billing settings.
+
+## Usage
+
+### 1. Prepare data
+
+The original PubMed-style format uses an abstract ID header and one
+tab-separated gold label/text pair per sentence. Convert the original file
+without re-segmenting sentences:
+
+```bash
+python ssc_data.py --input data/test.txt --output data/test.csv
+```
+
+Canonical CSV structure:
+
+```csv
+abstract_id,sentence_id,text,gold_label
+example-1,1,This study aimed to compare two approaches.,OBJECTIVE
+example-1,2,Participants were assigned to two groups.,METHODS
+```
+
+These rows are synthetic examples. `sentence_id` is one-based and consecutive
+within each abstract. Gold labels may be omitted for unlabelled inference.
+For labelled data the aliases `gold_type`, `type` and `label` are recognised.
+Old CSVs without both IDs must be rebuilt from the original abstracts: row order
+alone cannot reconstruct evaluation alignment reliably.
+
+### 2. Run the two conditions
+
+With `GEMINI_API_KEY` and `GEMINI_MODEL` set privately:
+
+```bash
+python classify.py --input data/test.csv --output results/sentence.csv --mode sentence --limit-abstracts 5
+python classify.py --input data/test.csv --output results/abstract.csv --mode abstract --limit-abstracts 5
+```
+
+Remove `--limit-abstracts` for a full run. Use the exact same limit for both
+conditions and their evaluation. For a few-shot experiment, prepare a separate
+training demonstration CSV and add `--examples data/demonstrations.csv` to both
+commands. The optional demonstration file should contain only the examples
+you intend to include in every request.
+
+| CLI argument | Default |
+| --- | --- |
+| `--mode` | sentence |
+| `--model` | GEMINI_MODEL environment variable |
+| `--examples` | None (zero-shot) |
+| `--limit-abstracts` | All abstracts |
+| `--temperature` | 0.0 |
+| `--max-output-tokens` | 2048 |
+| `--timeout-ms` | 60000 |
+| `--retries` | 1 additional attempt for recognised transient HTTP errors |
+| `--delay` | 0 seconds |
+
+The original scripts `seperated_sentences/sSSC.py` and `chunk/cSSC.py` remain
+compatibility entry points with their respective mode defaults. Both use a
+fresh prompt per request, schema-constrained output and local ID validation.
+Invalid, missing, duplicate or extra labels cause the entire request's rows
+to be marked as failed, rather than fabricating labels. Authentication and
+model/configuration errors stop further requests. Safety settings are left
+at the API defaults.
+
+The output has one row per sentence, regardless of condition:
+
+| Column | Meaning |
+| --- | --- |
+| abstract_id, sentence_id | Original source identifiers |
+| prediction | One of the five labels, or blank for failures |
+| status | ok, invalid_response, empty_response, api_error, a sanitised HTTP status, or not_attempted |
+| mode, model | Experiment configuration |
+
+The script writes results incrementally and refuses to overwrite an existing
+file. On interruption, completed rows remain available; use a fresh filename
+for another run. Automatic resume is not implemented.
+
+### 3. Evaluate on all target sentences
+
+```bash
+python evaluate.py --gold data/test.csv --predictions results/sentence.csv --limit-abstracts 5 --output results/sentence_metrics.json
+python evaluate.py --gold data/test.csv --predictions results/abstract.csv --limit-abstracts 5 --output results/abstract_metrics.json
+```
+
+Evaluation joins by the two IDs, not CSV row number. Duplicate and unknown IDs
+are rejected. Invalid and missing predictions are counted as errors in the main
+metrics, rather than silently removed.
+
+The report includes accuracy, macro-F1, weighted-F1, valid response coverage,
+valid-only accuracy (secondary), status counts and a confusion matrix with
+an explicit invalid/missing prediction column.
 
 ## Repository structure
 
 | File | Purpose |
 | --- | --- |
-| [SSC.ipynb](SSC.ipynb) | Exploratory prompting, inference and evaluation |
-| [Data.ipynb](Data.ipynb) | Text-to-CSV conversion, sampling and evaluation |
-| [seperated_sentences/sSSC.py](seperated_sentences/sSSC.py) | Independent sentence classification |
-| [seperated_sentences/sData.ipynb](seperated_sentences/sData.ipynb) | Sentence-level data preparation and evaluation |
-| [chunk/cSSC.py](chunk/cSSC.py) | Abstract-level classification |
-| [chunk/cData.ipynb](chunk/cData.ipynb) | Abstract grouping, sentence numbering and evaluation |
+| [ssc_data.py](ssc_data.py) | PubMed conversion, schema validation and grouping |
+| [classify.py](classify.py) | Secure API client, prompting, response validation and result export |
+| [evaluate.py](evaluate.py) | ID-based evaluation including failures |
+| [SSC.ipynb](SSC.ipynb) | Notebook entry point for both conditions |
+| [Data.ipynb](Data.ipynb) | Notebook entry point for data preparation |
+| [seperated_sentences/](seperated_sentences/) | Original independent-classification entry points |
+| [chunk/](chunk/) | Original abstract-context entry points |
+| `.env.example`, `.gitignore` | Credential and local-file protection |
+| `tests/` | Offline regression tests |
 
-The original directory spelling is retained to match the code.
-
-## Getting started
-
-### Requirements
-
-- Python 3 and Jupyter Notebook
-- A Gemini API account and model access
-- A labelled medical-abstract corpus in the expected format
-
-Clone the repository:
+## Testing
 
 ```bash
-git clone https://github.com/phantatbach/Sequence-Classification-Gemini-API.git
-cd Sequence-Classification-Gemini-API
+python -m unittest discover -s tests -v
 ```
 
-The existing code imports `google.generativeai` from the legacy `google-generativeai` package, together with pandas, NumPy, tqdm, IPython and scikit-learn.
+Tests validate dataset conversion, sentence alignment, isolated prompts,
+structured response validation, complete-data scoring and credential/error
+handling. One test exercises the actual Google GenAI SDK against an in-process
+HTTP mock with a synthetic credential, so no real Gemini request or billing
+occurs. The real model's performance and availability have not been tested.
 
-> **Compatibility notice:** This is a historical research prototype, not a maintained API client. Google recommends migrating to the current [Google GenAI SDK](https://ai.google.dev/gemini-api/docs/migrate) (`google-genai`). Update the client implementation and select a supported model before making new requests. Simply installing the new SDK will not make the legacy scripts compatible.
+## Limitations
 
-Use an environment variable or another secure credential mechanism when adapting the code. Do not commit API keys, and review request settings, data permissions, costs and quotas before submitting documents to an external API.
-
-### Input formats
-
-The independent-sentence script expects a CSV with a lowercase `text` column, for example:
-
-```csv
-text
-This study aimed to compare two approaches.
-Participants were assigned to two groups.
-```
-
-The abstract-level script expects a capitalised `Text` column containing the complete abstract with its sentences numbered:
-
-```csv
-Text
-"1. This study aimed to compare two approaches.
-2. Participants were assigned to two groups."
-```
-
-Gold labels are used for evaluation, not supplied with the target input in the classification scripts. Keep the original abstract and sentence identifiers so that predictions can be aligned with the correct gold labels.
-
-### Original entry points
-
-After adapting the API client, model identifier and request settings, configure the input path in the corresponding script. The original expected filenames are:
-
-| Script | Expected input | Output |
-| --- | --- | --- |
-| `seperated_sentences/sSSC.py` | `test_5000_6000.csv` | `output.csv` |
-| `chunk/cSSC.py` | `test_0000_10.csv` | `output.csv` |
-
-Both scripts resolve filenames relative to the working directory. Run them in separate working directories or rename each output before running the other approach to avoid overwriting results.
-
-The output includes `text` and `prediction` columns. For the abstract-level approach, the prediction column contains the raw model response for the abstract rather than a validated sentence-level label array.
-
-## Evaluation
-
-The notebooks calculate accuracy, weighted F1 and confusion tables. A reliable comparison should use the same held-out sentences in the two conditions, preserve their original order, and expand abstract-level responses into one record per sentence before scoring.
-
-Report response coverage alongside accuracy and F1, including missing predictions, invalid labels and responses with the wrong number of labels. Do not silently remove failed predictions or assume that concatenating CSV files preserves the correct alignment.
-
-## Limitations and reproducibility
-
-- The legacy SDK, model identifier, API key placeholder and local file paths require adaptation before reuse.
-- The standalone prompts contain example placeholders rather than fully populated demonstrations.
-- The exploratory inference notebook appends each new text to the previous prompt, so context may accumulate across unrelated examples.
-- The data notebooks use inconsistent gold-label column names (`gold_type`, `type`, `Label`) and some incomplete or undefined variables.
-- The sentence-level script may call `strip()` on a missing response; error handling and response validation are incomplete.
-- Evaluation notebooks may drop missing or invalid predictions and align files by row order without checking identifiers. This can bias evaluation.
-- API behaviour depends on the selected model and prompt. No verified accuracy or F1 result is claimed here.
-
-The original implementation is preserved for historical reference; the issues above have not been repaired as part of this documentation update.
+- Model responses may vary even at temperature 0. Response validation checks
+  format and alignment, not whether the labels are linguistically correct.
+- The two input conditions differ in context and the number of predictions
+  requested per call; this is a comparison of prompting conditions, not
+  a causal isolation of context alone.
+- Exact text overlap checks do not detect near duplicates; demonstrations
+  must be selected independently of the test set.
+- Record model IDs, prompt settings and dataset splits for reproducibility.
+  There are no verified performance scores for the revised implementation.
 
 ## References
 

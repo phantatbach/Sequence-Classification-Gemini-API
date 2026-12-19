@@ -1,0 +1,3 @@
+google-genai==2.34.0
+scikit-learn>=1.3,<2
+jupyter>=1,<2
